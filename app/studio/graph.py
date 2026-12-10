@@ -133,6 +133,61 @@ def _collect_schema_summary(
     return pii_cols, pk_candidates, target_schema, default_watermark
 
 
+def _normalize_sensitivity_level(val: Any) -> str:
+    raw = str(val or "").strip().upper()
+    if raw in {
+        SensitivityLevel.L1_PUBLIC.value,
+        SensitivityLevel.L2_INTERNAL.value,
+        SensitivityLevel.L3_CONFIDENTIAL.value,
+        SensitivityLevel.L4_RESTRICTED.value,
+    }:
+        return raw
+    if "L4" in raw or "RESTRICT" in raw or "SECRET" in raw:
+        return SensitivityLevel.L4_RESTRICTED.value
+    if "L3" in raw or "SENSITIVE" in raw or "CONFIDENTIAL" in raw or "PII" in raw:
+        return SensitivityLevel.L3_CONFIDENTIAL.value
+    if "L1" in raw or "PUBLIC" in raw:
+        return SensitivityLevel.L1_PUBLIC.value
+    return SensitivityLevel.L2_INTERNAL.value
+
+
+def _normalize_sync_mode(val: Any) -> str:
+    raw = str(val or "").strip().lower()
+    if "cdc" in raw or "binlog" in raw:
+        return SyncMode.CDC.value
+    if "full" in raw or "snapshot" in raw or "all" in raw:
+        return SyncMode.FULL.value
+    return SyncMode.INCREMENTAL.value
+
+
+def _normalize_write_mode(val: Any) -> str:
+    raw = str(val or "").strip().lower()
+    if "append" in raw:
+        return WriteMode.APPEND.value
+    if "upsert" in raw or "merge" in raw:
+        return WriteMode.UPSERT.value
+    return WriteMode.SHADOW_SWAP.value
+
+
+def _normalize_dedup_strategy(val: Any) -> str:
+    raw = str(val or "").strip().lower()
+    if raw == "none":
+        return DedupStrategy.NONE.value
+    if "latest" in raw or "last" in raw or "watermark" in raw:
+        return DedupStrategy.LAST_WRITE_WINS.value
+    return DedupStrategy.UNIQUE_KEY_UPSERT.value
+
+
+def _clamp_reject_ratio(val: Any, default: float = 0.20) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    if num > 1.0:
+        num = num / 100.0
+    return max(0.01, min(num, 0.50))
+
+
 def _normalize_plan_dict(
     raw: dict[str, Any],
     state: EtlGraphState,
@@ -154,7 +209,8 @@ def _normalize_plan_dict(
     target_table = str(plan_data.get("target_table") or "dws_etl_target")
     plan_data["target_table"] = target_table
 
-    write_mode = str(plan_data.get("write_mode") or WriteMode.SHADOW_SWAP.value)
+    plan_data["sync_mode"] = _normalize_sync_mode(plan_data.get("sync_mode"))
+    write_mode = _normalize_write_mode(plan_data.get("write_mode"))
     plan_data["write_mode"] = write_mode
     if not plan_data.get("shadow_table") or (
         write_mode == WriteMode.SHADOW_SWAP.value
@@ -173,7 +229,7 @@ def _normalize_plan_dict(
     qc = dict(plan_data.get("quality_contract") or {})
     if not qc.get("error_table"):
         qc["error_table"] = f"{target_table}__error"
-    qc.setdefault("max_reject_ratio", 0.20)
+    qc["max_reject_ratio"] = _clamp_reject_ratio(qc.get("max_reject_ratio", 0.20))
     raw_rules = qc.get("rules") or []
     normalized_rules: list[dict[str, Any]] = []
     for idx, rule in enumerate(raw_rules):
@@ -217,8 +273,16 @@ def _normalize_plan_dict(
     qc["rules"] = normalized_rules
     plan_data["quality_contract"] = qc
 
-    if not plan_data.get("supervision_contract"):
+    sup = plan_data.get("supervision_contract")
+    if not sup or not isinstance(sup, dict):
         plan_data.pop("supervision_contract", None)
+    else:
+        sup_copy = dict(sup)
+        if "max_reject_ratio" in sup_copy:
+            sup_copy["max_reject_ratio"] = _clamp_reject_ratio(
+                sup_copy["max_reject_ratio"]
+            )
+        plan_data["supervision_contract"] = sup_copy
 
     # 应用已确认的澄清参数（如 dedup_strategy, primary_keys, watermark_column, pii_policy）
     answers = state.get("clarification_answers") or {}
@@ -226,7 +290,13 @@ def _normalize_plan_dict(
         pks = answers["primary_keys"]
         plan_data["primary_keys"] = pks if isinstance(pks, list) else [str(pks)]
     if answers.get("dedup_strategy"):
-        plan_data["dedup_strategy"] = str(answers["dedup_strategy"])
+        plan_data["dedup_strategy"] = _normalize_dedup_strategy(
+            answers["dedup_strategy"]
+        )
+    elif "dedup_strategy" in plan_data:
+        plan_data["dedup_strategy"] = _normalize_dedup_strategy(
+            plan_data["dedup_strategy"]
+        )
     if answers.get("watermark_column"):
         plan_data["watermark_column"] = str(answers["watermark_column"])
 
@@ -254,8 +324,8 @@ def _normalize_plan_dict(
         meta = src_col_meta.get(key) or short_col_meta.get(str(fm_copy.get("source_column", "")).lower())
         if meta:
             fm_copy.setdefault("source_type", meta.get("data_type", "string"))
-            fm_copy["sensitivity_level"] = meta.get(
-                "sensitivity_level", fm_copy.get("sensitivity_level", SensitivityLevel.L2_INTERNAL.value)
+            fm_copy["sensitivity_level"] = _normalize_sensitivity_level(
+                meta.get("sensitivity_level", fm_copy.get("sensitivity_level"))
             )
             lvl = str(fm_copy["sensitivity_level"])
             if (
@@ -266,8 +336,16 @@ def _normalize_plan_dict(
             ):
                 tag = meta.get("pii_tag")
                 fm_copy["masking_rule"] = f"{tag}_{pii_policy}" if tag and pii_policy == "mask" else pii_policy
+        else:
+            fm_copy["sensitivity_level"] = _normalize_sensitivity_level(
+                fm_copy.get("sensitivity_level")
+            )
         normalized_mappings.append(fm_copy)
     plan_data["field_mappings"] = normalized_mappings
+    if "max_sensitivity_level" in plan_data:
+        plan_data["max_sensitivity_level"] = _normalize_sensitivity_level(
+            plan_data["max_sensitivity_level"]
+        )
     return plan_data
 
 
@@ -455,7 +533,7 @@ class EtlStudioGraph:
                 "必须包含字段: name, description, source_tables, target_table, shadow_table, "
                 "sync_mode(incremental/full/cdc), write_mode(shadow_swap/upsert/append), "
                 "primary_keys, dedup_strategy(unique_key_upsert/last_write_wins), watermark_column, "
-                "join_sql(单条只读 SELECT), field_mappings(list of {source_table, source_column, target_column, transform_expr, source_type, target_type, sensitivity_level, masking_rule}), "
+                "join_sql(单条只读 SELECT), field_mappings(list of {source_table, source_column, target_column, transform_expr, source_type, target_type, sensitivity_level(L1_PUBLIC|L2_INTERNAL|L3_CONFIDENTIAL|L4_RESTRICTED), masking_rule}), "
                 "quality_contract({error_table, max_reject_ratio, rules: [{rule_id, column, rule_type, expression, error_code, action}]}), "
                 "supervision_contract({max_read_rows, max_write_bytes, max_duration_seconds, max_output_amplification, max_reject_ratio})。"
             )

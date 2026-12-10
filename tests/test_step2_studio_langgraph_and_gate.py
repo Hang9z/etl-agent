@@ -608,3 +608,53 @@ async def test_gate_auto_repair_and_unsafe_artifact_blocking(tmp_path: Path) -> 
             )
             assert refuse_freeze.status_code == 422
             assert refuse_freeze.json()["type"] == "gate-validation-failed"
+
+
+def test_normalize_plan_dict_handles_llm_enum_variants() -> None:
+    from app.studio.contracts import EtlPlan
+    from app.studio.graph import _normalize_plan_dict
+
+    raw = {
+        "name": "llm-variant-test",
+        "sync_mode": "incremental_sync",
+        "write_mode": "shadow_swap",
+        "dedup_strategy": "latest_by_watermark",
+        "max_sensitivity_level": "L3_SENSITIVE",
+        "field_mappings": [
+            {
+                "source_table": "users",
+                "source_column": "phone_expr",
+                "target_column": "phone",
+                "sensitivity_level": "L3_SENSITIVE",
+                "masking_rule": "phone_mask",
+            },
+            {
+                "source_table": "users",
+                "source_column": "secret_col",
+                "target_column": "secret_hash",
+                "sensitivity_level": "L4_SECRET",
+                "masking_rule": "hash_sha256",
+            },
+        ],
+        "quality_contract": {
+            "error_table": "dws__error",
+            "max_reject_ratio": 20,
+            "rules": [],
+        },
+        "supervision_contract": {
+            "max_reject_ratio": 20,
+        },
+    }
+    state: dict[str, Any] = {
+        "pipeline_name": "llm-variant-test",
+        "source_conn_id": 1,
+        "target_conn_id": 2,
+        "source_profiles_meta": [{"asset_name": "users", "schema_json": []}],
+        "target_profile_meta": {"asset_name": "dws_users", "schema_json": []},
+    }
+    normalized = _normalize_plan_dict(raw, state)  # type: ignore[arg-type]
+    plan = EtlPlan.model_validate(normalized)
+    assert plan.dedup_strategy.value == "last_write_wins"
+    assert plan.field_mappings[0].sensitivity_level.value == "L3_CONFIDENTIAL"
+    assert plan.field_mappings[1].sensitivity_level.value == "L4_RESTRICTED"
+    assert plan.quality_contract.max_reject_ratio == 0.20
