@@ -19,11 +19,20 @@ export interface DemoUserItem {
   default_role: string;
 }
 
+export interface UserRoleBinding {
+  project_id: number;
+  project_code: string;
+  project_name: string;
+  role: string;
+}
+
 export interface UserInfo {
   id: number;
   username: string;
   email: string;
   display_name: string;
+  is_active: boolean;
+  roles: UserRoleBinding[];
 }
 
 export interface ProjectItem {
@@ -32,7 +41,7 @@ export interface ProjectItem {
   name: string;
   description: string;
   environment: string;
-  roles: string[];
+  created_at?: string;
 }
 
 export interface DataConnection {
@@ -270,11 +279,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   getDemoUsers: () => request<DemoUserItem[]>("/api/v1/auth/demo-users"),
   login: (username: string, password: string) =>
-    request<{ access_token: string; user: UserInfo; projects: ProjectItem[] }>("/api/v1/auth/login", {
+    request<{ access_token: string; token_type: string; user: UserInfo }>("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({ username, password }),
     }),
-  me: () => request<{ user: UserInfo; projects: ProjectItem[] }>("/api/v1/auth/me"),
+  me: () => request<UserInfo>("/api/v1/auth/me"),
+  listProjects: () => request<ProjectItem[]>("/api/v1/projects"),
 
   listConnections: (pid: number) => request<DataConnection[]>(`/api/v1/projects/${pid}/connections`),
   createConnection: (pid: number, payload: Record<string, unknown>) =>

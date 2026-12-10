@@ -20,15 +20,20 @@ export const useAuthStore = defineStore("auth", () => {
   const activeProject = computed(() =>
     projects.value.find((p) => p.id === activeProjectId.value) || projects.value[0] || null
   );
-  const activeRoles = computed(() => activeProject.value?.roles || []);
+  const activeRoles = computed(() =>
+    (user.value?.roles || [])
+      .filter((r) => r.project_id === activeProjectId.value)
+      .map((r) => r.role)
+  );
 
   function setSession(accessToken: string, userInfo: UserInfo, projList: ProjectItem[]) {
+    const safeProjects = Array.isArray(projList) ? projList : [];
     token.value = accessToken;
     user.value = userInfo;
-    projects.value = projList;
+    projects.value = safeProjects;
     localStorage.setItem("etl_access_token", accessToken);
-    if (projList.length > 0 && !projList.some((p) => p.id === activeProjectId.value)) {
-      activeProjectId.value = projList[0].id;
+    if (safeProjects.length > 0 && !safeProjects.some((p) => p.id === activeProjectId.value)) {
+      activeProjectId.value = safeProjects[0].id;
     }
     localStorage.setItem("etl_project_id", String(activeProjectId.value));
   }
@@ -40,17 +45,21 @@ export const useAuthStore = defineStore("auth", () => {
 
   async function login(username: string, password: string) {
     const res = await api.login(username, password);
-    setSession(res.access_token, res.user, res.projects);
+    token.value = res.access_token;
+    localStorage.setItem("etl_access_token", res.access_token);
+    const projList = await api.listProjects();
+    setSession(res.access_token, res.user, projList);
   }
 
   async function hydrate() {
     if (!token.value) return;
     try {
-      const res = await api.me();
-      user.value = res.user;
-      projects.value = res.projects;
-      if (res.projects.length > 0 && !res.projects.some((p) => p.id === activeProjectId.value)) {
-        selectProject(res.projects[0].id);
+      const [meUser, projList] = await Promise.all([api.me(), api.listProjects()]);
+      const safeProjects = Array.isArray(projList) ? projList : [];
+      user.value = meUser;
+      projects.value = safeProjects;
+      if (safeProjects.length > 0 && !safeProjects.some((p) => p.id === activeProjectId.value)) {
+        selectProject(safeProjects[0].id);
       }
     } catch {
       logout();
