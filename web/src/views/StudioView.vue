@@ -23,7 +23,8 @@ const pipelines = ref<PipelineItem[]>([]);
 const versions = ref<PipelineVersion[]>([]);
 
 const currentSession = ref<DesignSession | null>(null);
-const activeTab = ref<"dag" | "diff" | "hocon" | "gate">("dag");
+const editableHocon = ref("");
+const activeTab = ref<"dag" | "diff" | "dry_run" | "hocon" | "gate">("dag");
 const busy = ref(false);
 const notice = ref("");
 const errorMsg = ref("");
@@ -35,12 +36,22 @@ const form = ref({
   target_connection_id: 0,
   source_profile_ids: [] as number[],
   target_profile_id: null as number | null,
+  schedule_cron: "0 */1 * * *",
 });
 
 const clarifyAnswers = ref<Record<string, string>>({});
+const selectedPipelineId = ref<number>(0);
 const diffFrom = ref(1);
 const diffTo = ref(2);
 const versionDiffResult = ref<Record<string, any> | null>(null);
+
+watch(
+  () => currentSession.value?.current_hocon,
+  (val) => {
+    editableHocon.value = val || "";
+  },
+  { immediate: true }
+);
 
 async function loadAll() {
   const pid = auth.activeProjectId;
@@ -60,9 +71,17 @@ async function loadAll() {
   }
   if (!currentSession.value && sess.length > 0) {
     currentSession.value = sess[0];
+  } else if (currentSession.value) {
+    currentSession.value = sess.find((s) => s.id === currentSession.value!.id) || sess[0] || null;
   }
   if (pipes.length > 0) {
-    versions.value = await api.listVersions(pid, pipes[0].id);
+    if (!selectedPipelineId.value || !pipes.some((p) => p.id === selectedPipelineId.value)) {
+      selectedPipelineId.value = pipes[0].id;
+    }
+    versions.value = await api.listVersions(pid, selectedPipelineId.value);
+  } else {
+    selectedPipelineId.value = 0;
+    versions.value = [];
   }
 }
 
@@ -81,7 +100,10 @@ async function handleStart() {
     for (const q of ds.pending_interrupt?.questions || []) {
       clarifyAnswers.value[q.field] = q.default_value || (q.options[0] ?? "");
     }
-    notice.value = ds.status === "interrupted" ? "LangGraph 触发中断，请确认缺失参数后恢复" : "方案与 HOCON 生成完成";
+    notice.value =
+      ds.status === "interrupted"
+        ? "LangGraph 触发中断，请确认缺失参数后恢复"
+        : "方案、HOCON、8 项门禁与试运行完成";
     await loadAll();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.detail : String(err);
@@ -107,10 +129,34 @@ async function handleResume() {
       currentSession.value.id,
       answersPayload
     );
-    notice.value = "已从 PostgreSQL Checkpoint 恢复并完成门禁校验";
+    notice.value = "已从 PostgreSQL Checkpoint 恢复并完成门禁与试运行";
     await loadAll();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.detail : String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function handleValidateHocon() {
+  if (!currentSession.value) return;
+  errorMsg.value = "";
+  notice.value = "";
+  busy.value = true;
+  try {
+    currentSession.value = await api.validateSession(
+      auth.activeProjectId,
+      currentSession.value.id,
+      {
+        etl_plan: currentSession.value.current_plan || undefined,
+        hocon_config: editableHocon.value,
+      }
+    );
+    notice.value = "手工修改后的 HOCON 与 EtlPlan 已通过 8 项确定性静态门禁并完成试运行";
+    await loadAll();
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.detail : String(err);
+    await loadAll();
   } finally {
     busy.value = false;
   }
@@ -121,8 +167,11 @@ async function handleFreeze() {
   errorMsg.value = "";
   busy.value = true;
   try {
-    const ver = await api.freezeSession(auth.activeProjectId, currentSession.value.id);
-    notice.value = `已冻结不可变版本 v${ver.version_no} (SHA256: ${ver.artifact_sha256.slice(0, 16)}...)`;
+    const ver = await api.freezeSession(auth.activeProjectId, currentSession.value.id, {
+      schedule_cron: form.value.schedule_cron,
+    });
+    selectedPipelineId.value = ver.pipeline_id;
+    notice.value = `已冻结不可变版本 v${ver.version_no} (Cron: ${ver.schedule_cron} · SHA256: ${ver.artifact_sha256.slice(0, 16)}...)`;
     await loadAll();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.detail : String(err);
@@ -143,15 +192,18 @@ async function handleCreatePrep(versionId: number) {
 }
 
 async function handleLoadVersions(pipeId: number) {
+  selectedPipelineId.value = pipeId;
+  versionDiffResult.value = null;
   versions.value = await api.listVersions(auth.activeProjectId, pipeId);
 }
 
-async function handleDiff(pipeId: number) {
+async function handleDiff() {
+  if (!selectedPipelineId.value) return;
   errorMsg.value = "";
   try {
     versionDiffResult.value = await api.diffVersions(
       auth.activeProjectId,
-      pipeId,
+      selectedPipelineId.value,
       diffFrom.value,
       diffTo.value
     );
@@ -168,7 +220,7 @@ watch(() => auth.activeProjectId, loadAll);
   <div class="stack">
     <div>
       <h2 style="margin: 0">Pipeline Studio（设计与生成工作台）</h2>
-      <div class="muted">自然语言解析 · LangGraph 中断澄清与 Checkpoint 恢复 · 确定性静态门禁 · 不可变 SHA256 版本冻结</div>
+      <div class="muted">自然语言解析 · LangGraph 中断澄清与 Checkpoint 恢复 · 8 项静态门禁 · 试运行预览 · 不可变 SHA256 版本冻结</div>
     </div>
 
     <div v-if="notice" class="alert alert-ok">{{ notice }}</div>
@@ -180,9 +232,21 @@ watch(() => auth.activeProjectId, loadAll);
           <h3 class="card-title">1. 需求输入与源/目标选择</h3>
         </div>
         <div class="stack">
-          <div>
-            <label class="muted">流水线名称</label>
-            <input v-model="form.pipeline_name" class="input" />
+          <div class="grid grid-2">
+            <div>
+              <label class="muted">流水线名称</label>
+              <input v-model="form.pipeline_name" class="input" />
+            </div>
+            <div>
+              <label class="muted">调度策略 Cron</label>
+              <input v-model="form.schedule_cron" class="input" placeholder="0 */1 * * *" />
+            </div>
+          </div>
+          <div class="row">
+            <span class="muted">常用调度：</span>
+            <button type="button" class="btn btn-sm" @click="form.schedule_cron = '*/15 * * * *'">每 15 分钟</button>
+            <button type="button" class="btn btn-sm" @click="form.schedule_cron = '0 */1 * * *'">每小时</button>
+            <button type="button" class="btn btn-sm" @click="form.schedule_cron = '0 2 * * *'">每日凌晨 2 点</button>
           </div>
           <div>
             <label class="muted">自然语言集成需求</label>
@@ -289,6 +353,9 @@ watch(() => auth.activeProjectId, loadAll);
             <span v-if="currentSession.repair_history.length" class="badge badge-warn">
               自动修复 {{ currentSession.repair_history.length }} 轮
             </span>
+            <span v-if="currentSession.dry_run_report?.executed" class="badge badge-info">
+              试运行：{{ currentSession.dry_run_report.summary }}
+            </span>
           </div>
         </div>
         <div v-else class="muted">发起会话后可在此查看 LangGraph 状态机流转。</div>
@@ -299,7 +366,8 @@ watch(() => auth.activeProjectId, loadAll);
       <div class="tabs">
         <button class="tab-btn" :class="{ active: activeTab === 'dag' }" @click="activeTab = 'dag'">DAG 拓扑图</button>
         <button class="tab-btn" :class="{ active: activeTab === 'diff' }" @click="activeTab = 'diff'">字段映射与脱敏前后对比</button>
-        <button class="tab-btn" :class="{ active: activeTab === 'hocon' }" @click="activeTab = 'hocon'">SeaTunnel HOCON 配置</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'dry_run' }" @click="activeTab = 'dry_run'">试运行预览 (Dry-Run)</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'hocon' }" @click="activeTab = 'hocon'">SeaTunnel HOCON (可编辑复检)</button>
         <button class="tab-btn" :class="{ active: activeTab === 'gate' }" @click="activeTab = 'gate'">确定性静态门禁 (8项)</button>
       </div>
 
@@ -328,7 +396,43 @@ watch(() => auth.activeProjectId, loadAll);
         </table>
       </div>
 
-      <pre v-else-if="activeTab === 'hocon'" class="code-block">{{ currentSession.current_hocon }}</pre>
+      <div v-else-if="activeTab === 'dry_run'" class="stack">
+        <template v-if="currentSession.dry_run_report">
+          <div class="row">
+            <span class="badge badge-info">抽检行数：{{ currentSession.dry_run_report.sample_rows_checked }}</span>
+            <span class="badge badge-ok">有效行：{{ currentSession.dry_run_report.valid_rows }}</span>
+            <span class="badge badge-warn">拦截行：{{ currentSession.dry_run_report.rejected_rows }}</span>
+            <span class="badge badge-purple">拒绝率：{{ (currentSession.dry_run_report.reject_ratio * 100).toFixed(1) }}%</span>
+          </div>
+          <div v-if="currentSession.dry_run_report.warnings?.length" class="alert alert-warn">
+            {{ currentSession.dry_run_report.warnings.join("；") }}
+          </div>
+          <div>
+            <div class="muted" style="margin-bottom: 6px">脱敏转换后输出预览（前 5 条，零外部副作用）：</div>
+            <pre class="code-block">{{ JSON.stringify(currentSession.dry_run_report.preview_rows, null, 2) }}</pre>
+          </div>
+          <div v-if="currentSession.dry_run_report.sample_rejected?.length">
+            <div class="muted" style="margin-bottom: 6px">试运行质量契约拦截样本：</div>
+            <pre class="code-block">{{ JSON.stringify(currentSession.dry_run_report.sample_rejected, null, 2) }}</pre>
+          </div>
+        </template>
+        <div v-else class="muted">当前会话尚未执行试运行（需通过 8 项确定性门禁后自动触发）。</div>
+      </div>
+
+      <div v-else-if="activeTab === 'hocon'" class="stack">
+        <div class="row" style="justify-content: space-between">
+          <span class="muted">支持人工微调 HOCON 后重新执行 8 项确定性静态门禁（若写入明文密码或直写正式表将被立即拦截）</span>
+          <button class="btn btn-primary btn-sm" :disabled="busy" @click="handleValidateHocon">
+            重新执行 8 项静态门禁校验 (/validate)
+          </button>
+        </div>
+        <textarea
+          v-model="editableHocon"
+          class="textarea"
+          rows="16"
+          style="font-family: 'JetBrains Mono', 'Consolas', monospace; font-size: 12px"
+        />
+      </div>
 
       <div v-else class="table-wrap">
         <table>
@@ -354,13 +458,18 @@ watch(() => auth.activeProjectId, loadAll);
       <div class="card-header">
         <h3 class="card-title">3. 不可变版本仓库与双版本 Diff</h3>
         <div class="row" v-if="pipelines.length">
-          <select class="select" style="width: auto" @change="handleLoadVersions(Number(($event.target as HTMLSelectElement).value))">
+          <select
+            class="select"
+            style="width: auto"
+            :value="selectedPipelineId"
+            @change="handleLoadVersions(Number(($event.target as HTMLSelectElement).value))"
+          >
             <option v-for="p in pipelines" :key="p.id" :value="p.id">{{ p.name }} (v{{ p.latest_version_no }})</option>
           </select>
           <input v-model.number="diffFrom" type="number" min="1" class="input" style="width: 66px" />
           <span>vs</span>
           <input v-model.number="diffTo" type="number" min="1" class="input" style="width: 66px" />
-          <button class="btn btn-sm" @click="handleDiff(pipelines[0].id)">对比版本 Diff</button>
+          <button class="btn btn-sm" @click="handleDiff">对比版本 Diff</button>
         </div>
       </div>
 
@@ -383,9 +492,31 @@ watch(() => auth.activeProjectId, loadAll);
         </table>
       </div>
 
-      <pre v-if="versionDiffResult" class="code-block" style="margin-top: 12px">{{
-        JSON.stringify(versionDiffResult, null, 2)
-      }}</pre>
+      <div v-if="versionDiffResult" class="stack" style="margin-top: 14px">
+        <div class="row">
+          <span class="badge badge-info">v{{ versionDiffResult.from_version_no }} → v{{ versionDiffResult.to_version_no }}</span>
+          <span class="badge badge-ok">新增字段：{{ (versionDiffResult.added_fields || []).join(", ") || "无" }}</span>
+          <span class="badge badge-danger">移除字段：{{ (versionDiffResult.removed_fields || []).join(", ") || "无" }}</span>
+          <span class="badge badge-warn">
+            质量契约变更：{{ versionDiffResult.quality_contract_changed ? "是" : "否" }}
+          </span>
+        </div>
+        <div v-if="versionDiffResult.changed_fields?.length" class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>变更字段</th><th>变更前</th><th>变更后</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="cf in versionDiffResult.changed_fields" :key="cf.target_column">
+                <td><strong>{{ cf.target_column }}</strong></td>
+                <td><code>{{ JSON.stringify(cf.before) }}</code></td>
+                <td><code>{{ JSON.stringify(cf.after) }}</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <pre class="code-block"><template v-for="(line, idx) in versionDiffResult.hocon_unified_diff || []" :key="idx"><span :style="{ color: line.startsWith('+') ? '#6ee7b7' : line.startsWith('-') ? '#fca5a5' : '#cbd5e1', display: 'block' }">{{ line }}</span></template></pre>
+      </div>
     </div>
   </div>
 </template>

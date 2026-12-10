@@ -10,6 +10,8 @@ from app.assets.schemas import (
     ConnectionTestOut,
     ProfileOut,
     ProfileRequest,
+    SecretRotateOut,
+    SecretRotateRequest,
 )
 from app.assets.services import AssetsService
 from app.iam.dependencies import DBSessionDep, require_project_roles
@@ -139,3 +141,25 @@ async def get_profile(
     service: Annotated[AssetsService, Depends(get_assets_service)],
 ) -> ProfileOut:
     return await service.get_profile(project_id, profile_id)
+
+
+@assets_router.post(
+    "/connections/{connection_id}/rotate-secret",
+    response_model=SecretRotateOut,
+)
+async def rotate_connection_secret(
+    project_id: int,
+    connection_id: int,
+    payload: SecretRotateRequest,
+    request: Request,
+    user: Annotated[User, Depends(require_project_roles(RoleType.OPERATOR))],
+    service: Annotated[AssetsService, Depends(get_assets_service)],
+) -> SecretRotateOut:
+    resources = request.app.state.resources
+    return await service.rotate_secret(
+        project_id,
+        connection_id,
+        payload,
+        actor=user,
+        ed25519=resources.ed25519,
+    )

@@ -8,6 +8,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from app.assets.models import MetadataProfile, SensitivityLevel
+from app.execution.quality import QualityEvaluator
+from app.execution.supervision import RuntimeSupervisor
 from app.shared.clients.lm_provider import extract_json_object
 from app.studio.compiler import (
     SeaTunnelHoconCompiler,
@@ -17,6 +19,7 @@ from app.studio.compiler import (
 from app.studio.contracts import (
     ClarificationQuestion,
     DedupStrategy,
+    DryRunReport,
     EtlPlan,
     GateReport,
     SyncMode,
@@ -78,6 +81,7 @@ class EtlGraphState(TypedDict, total=False):
     etl_plan_dict: dict[str, Any]
     hocon_config: str
     gate_report_dict: dict[str, Any]
+    dry_run_report_dict: dict[str, Any]
 
     repair_attempts: int
     max_repair_attempts: int
@@ -364,6 +368,7 @@ class EtlStudioGraph:
         builder.add_node("generate_plan", self._generate_plan)
         builder.add_node("run_gate", self._run_gate)
         builder.add_node("repair_plan", self._repair_plan)
+        builder.add_node("dry_run", self._dry_run)
 
         builder.add_edge(START, "parse_intent")
         builder.add_conditional_edges(
@@ -381,10 +386,12 @@ class EtlStudioGraph:
             self._route_after_gate,
             {
                 "repair": "repair_plan",
-                "done": END,
+                "dry_run": "dry_run",
+                "failed": END,
             },
         )
         builder.add_edge("repair_plan", "run_gate")
+        builder.add_edge("dry_run", END)
         return builder
 
     @staticmethod
@@ -394,15 +401,17 @@ class EtlStudioGraph:
         return "generate"
 
     @staticmethod
-    def _route_after_gate(state: EtlGraphState) -> Literal["repair", "done"]:
+    def _route_after_gate(
+        state: EtlGraphState,
+    ) -> Literal["repair", "dry_run", "failed"]:
         report = state.get("gate_report_dict") or {}
         if report.get("passed"):
-            return "done"
+            return "dry_run"
         attempts = int(state.get("repair_attempts", 0))
         max_attempts = int(state.get("max_repair_attempts", 2))
         if attempts < max_attempts:
             return "repair"
-        return "done"
+        return "failed"
 
     async def _parse_intent(self, state: EtlGraphState) -> dict[str, Any]:
         pii_cols, pk_candidates, _, default_wm = _collect_schema_summary(
@@ -662,3 +671,78 @@ class EtlStudioGraph:
             "repair_history": history,
             "status": "repaired",
         }
+
+    async def _dry_run(self, state: EtlGraphState) -> dict[str, Any]:
+        plan = EtlPlan.model_validate(state["etl_plan_dict"])
+        dry_report = run_plan_dry_run(plan, state.get("source_profiles_meta", []))
+        return {
+            "dry_run_report_dict": dry_report.model_dump(mode="json"),
+            "status": "ready_to_freeze",
+            "assistant_summary": (
+                f"方案通过全部确定性静态门禁校验，已完成脱敏样本试运行（{dry_report.summary}），可冻结为不可变版本。"
+            ),
+        }
+
+
+def run_plan_dry_run(
+    plan: EtlPlan,
+    source_profiles_meta: list[dict[str, Any]],
+) -> DryRunReport:
+    """使用脱敏采样快照在内存中执行无副作用试运行校验。"""
+    sample_lists = [
+        list(prof.get("masked_samples_json") or [])
+        for prof in source_profiles_meta
+        if prof.get("masked_samples_json")
+    ]
+    if not sample_lists:
+        return DryRunReport(
+            executed=True,
+            sample_rows_checked=0,
+            valid_rows=0,
+            rejected_rows=0,
+            reject_ratio=0.0,
+            summary="无可用探查样本，跳过数据级试运行",
+        )
+
+    merged_rows: list[dict[str, Any]] = []
+    if len(sample_lists) == 1:
+        merged_rows = [dict(r) for r in sample_lists[0][:20]]
+    else:
+        max_len = min(20, max(len(lst) for lst in sample_lists))
+        for idx in range(max_len):
+            row: dict[str, Any] = {}
+            for lst in sample_lists:
+                if lst:
+                    row.update(lst[idx % len(lst)])
+            merged_rows.append(row)
+
+    valid_rows, rejected_rows, q_rep = QualityEvaluator.evaluate_rows(
+        merged_rows, plan, run_id=0
+    )
+    sup_res = RuntimeSupervisor.evaluate(
+        plan,
+        read_rows=len(merged_rows),
+        valid_rows=len(valid_rows),
+        rejected_rows=len(rejected_rows),
+        written_bytes=len(str(valid_rows).encode("utf-8")),
+        duration_seconds=0.01,
+    )
+    warnings = [w.message for w in sup_res.warnings] + [
+        v.message for v in sup_res.violations
+    ]
+    summary = (
+        f"抽检 {len(merged_rows)} 行：有效 {len(valid_rows)} 行，拦截 {len(rejected_rows)} 行"
+        f"（拒绝率 {q_rep.reject_ratio:.1%}）"
+    )
+    return DryRunReport(
+        executed=True,
+        sample_rows_checked=len(merged_rows),
+        valid_rows=len(valid_rows),
+        rejected_rows=len(rejected_rows),
+        reject_ratio=q_rep.reject_ratio,
+        error_code_counts=q_rep.error_code_counts,
+        preview_rows=valid_rows[:5],
+        sample_rejected=q_rep.sample_rejected_records[:5],
+        warnings=warnings,
+        summary=summary,
+    )

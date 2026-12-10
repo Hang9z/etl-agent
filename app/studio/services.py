@@ -24,7 +24,7 @@ from app.studio.errors import (
     GateValidationError,
     SessionStateError,
 )
-from app.studio.graph import EtlStudioGraph, extract_interrupt_payload
+from app.studio.graph import EtlStudioGraph, extract_interrupt_payload, run_plan_dry_run
 from app.studio.models import (
     DesignMessage,
     DesignSession,
@@ -70,6 +70,7 @@ def _serialize_profile_meta(prof: MetadataProfile) -> dict[str, Any]:
         "asset_name": prof.asset_name,
         "schema_json": list(prof.schema_json or []),
         "approx_row_count": prof.approx_row_count,
+        "masked_samples_json": list(prof.masked_samples_json or []),
     }
 
 
@@ -98,6 +99,7 @@ def _to_session_out(
         current_plan=ds.current_plan_json,
         current_hocon=ds.current_hocon,
         gate_report=gate_report,
+        dry_run_report=ds.dry_run_report_json,
         field_diff=field_diff,
         repair_history=list(ds.repair_history_json or []),
         messages=[DesignMessageOut.model_validate(m) for m in messages],
@@ -283,6 +285,7 @@ class StudioService:
         ds.current_plan_json = plan_dict
         ds.current_hocon = hocon
         ds.gate_report_json = gate_dict
+        ds.dry_run_report_json = result.get("dry_run_report_dict")
         ds.repair_history_json = list(result.get("repair_history") or [])
 
         if plan_dict:
@@ -421,12 +424,16 @@ class StudioService:
 
         if not report.passed:
             ds.status = DesignSessionStatus.GATE_FAILED.value
+            ds.dry_run_report_json = None
             failed_msgs = [c.message for c in report.checks if not c.passed]
             raise GateValidationError(
                 detail="确定性门禁校验未通过: " + " | ".join(failed_msgs),
                 extensions={"gate_report": report.model_dump(mode="json")},
             )
 
+        ds.dry_run_report_json = run_plan_dry_run(
+            plan, [_serialize_profile_meta(p) for p in src_profiles]
+        ).model_dump(mode="json")
         ds.status = DesignSessionStatus.READY_TO_FREEZE.value
         await self._session.commit()
         msgs = await self._repo.list_messages(ds.id)

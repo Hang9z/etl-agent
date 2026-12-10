@@ -129,6 +129,9 @@ class DesignSession(ControlPlaneBase):
     gate_report_json: Mapped[dict[str, Any] | None] = mapped_column(
         JSONVariant, nullable=True
     )
+    dry_run_report_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONVariant, nullable=True
+    )
     field_diff_json: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONVariant, nullable=False, default=list
     )
@@ -222,4 +225,33 @@ class PipelineVersion(ControlPlaneBase):
     )
     frozen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class PipelineWatermark(ControlPlaneBase):
+    """增量同步水位线持久化表（记录每次成功执行后的最新水位线断点）。"""
+
+    __tablename__ = "pipeline_watermarks"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "pipeline_id", name="uq_project_pipeline_watermark"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    pipeline_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("pipelines.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    watermark_column: Mapped[str] = mapped_column(String(128), nullable=False)
+    last_watermark_value: Mapped[str] = mapped_column(String(256), nullable=False)
+    last_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )

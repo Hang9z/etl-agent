@@ -31,6 +31,7 @@ from app.shared.security.auth import Ed25519KeyPair
 from app.shared.security.secrets import SecretProvider
 from app.studio.compiler import compute_artifact_sha256
 from app.studio.contracts import EtlPlan
+from app.studio.models import PipelineWatermark
 from app.studio.repositories import StudioRepository
 
 
@@ -201,6 +202,14 @@ class ExecutionService:
         actor_id = actor.id if actor is not None else run.triggered_by
         actor_name = actor.username if actor is not None else "celery_worker"
 
+        wm_record = await self._session.scalar(
+            select(PipelineWatermark).where(
+                PipelineWatermark.project_id == project_id,
+                PipelineWatermark.pipeline_id == run.pipeline_id,
+            )
+        )
+        last_watermark = wm_record.last_watermark_value if wm_record else None
+
         # 3. 数据面执行（QualityContract 分流 + 影子表写入 + 运行监督 + 原子 Swap）
         try:
             outcome = await self._runner.execute_run(
@@ -210,6 +219,7 @@ class ExecutionService:
                 tgt_conn,
                 run_id=run.id,
                 seatunnel_client=SeaTunnelClient(self._seatunnel_url),
+                last_watermark=last_watermark,
             )
         except Exception as exc:
             run.status = ExecutionStatus.FAILED.value
@@ -244,6 +254,22 @@ class ExecutionService:
         run.finished_at = datetime.now(UTC)
 
         if outcome.status == ExecutionStatus.SUCCEEDED:
+            next_wm = outcome.metrics.get("next_watermark")
+            if next_wm and plan.watermark_column:
+                if wm_record is None:
+                    self._session.add(
+                        PipelineWatermark(
+                            project_id=project_id,
+                            pipeline_id=run.pipeline_id,
+                            watermark_column=plan.watermark_column,
+                            last_watermark_value=str(next_wm),
+                            last_run_id=run.id,
+                        )
+                    )
+                else:
+                    wm_record.watermark_column = plan.watermark_column
+                    wm_record.last_watermark_value = str(next_wm)
+                    wm_record.last_run_id = run.id
             await self._ledger.append(
                 project_id=project_id,
                 event_type="EXECUTION_SUCCEEDED",
@@ -299,7 +325,7 @@ class ExecutionService:
                 detail=f"当前状态为 {run.status}，无法中止"
             )
 
-        if run.seatunnel_job_id and run.seatunnel_job_id.isdigit():
+        if run.seatunnel_job_id and not run.seatunnel_job_id.startswith("st_managed_"):
             try:
                 await SeaTunnelClient(self._seatunnel_url).stop_job(
                     run.seatunnel_job_id
@@ -312,6 +338,16 @@ class ExecutionService:
         metrics = dict(run.metrics_json or {})
         metrics["cancelled_by"] = actor.username
         metrics["cancel_reason"] = reason
+        logs = list(metrics.get("execution_logs") or [])
+        logs.append(
+            {
+                "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+                "level": "WARN",
+                "stage": "cancel",
+                "message": f"操作员 {actor.username} 手工中止任务：{reason}",
+            }
+        )
+        metrics["execution_logs"] = logs
         run.metrics_json = metrics
 
         await self._ledger.append(

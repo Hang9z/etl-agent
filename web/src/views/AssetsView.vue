@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { ApiError, api, type DataConnection, type MetadataProfile } from "../api/client";
 import { useAuthStore } from "../stores/auth";
 
@@ -9,6 +9,8 @@ const profiles = ref<MetadataProfile[]>([]);
 const selectedConnAssets = ref<string[]>([]);
 const activeConnId = ref<number | null>(null);
 const selectedProfile = ref<MetadataProfile | null>(null);
+const rotatingConn = ref<DataConnection | null>(null);
+const rotateForm = ref({ new_secret: "", reason: "操作员定期轮转数据源凭据" });
 const notice = ref("");
 const errorMsg = ref("");
 
@@ -20,9 +22,37 @@ const newConn = ref({
   user: "root",
   database: "shop_oltp",
   path: "samples/orders_users_sample.csv",
+  endpoint_url: "http://127.0.0.1:9000",
+  bucket: "etl-raw",
+  prefix: "",
+  access_key: "",
+  local_root: "",
+  url: "https://api.example.com/v1/orders",
   secret: "",
   description: "",
 });
+
+const isFileSource = computed(() =>
+  ["csv", "excel", "json", "parquet", "sqlite"].includes(newConn.value.source_type)
+);
+const isS3Source = computed(() => newConn.value.source_type === "s3");
+const isRestSource = computed(() => newConn.value.source_type === "rest_api");
+
+watch(
+  () => newConn.value.source_type,
+  (stype) => {
+    const portMap: Record<string, number> = {
+      mysql: 3306,
+      doris: 9030,
+      postgresql: 5432,
+      clickhouse: 8123,
+      oracle: 1521,
+    };
+    if (stype in portMap) {
+      newConn.value.port = portMap[stype];
+    }
+  }
+);
 
 async function loadData() {
   const pid = auth.activeProjectId;
@@ -37,19 +67,32 @@ async function loadData() {
 async function handleCreateConnection() {
   errorMsg.value = "";
   notice.value = "";
-  const cfg =
-    newConn.value.source_type === "csv" || newConn.value.source_type === "sqlite"
-      ? { path: newConn.value.path, user: newConn.value.user }
-      : {
-          host: newConn.value.host,
-          port: Number(newConn.value.port),
-          user: newConn.value.user,
-          database: newConn.value.database,
-        };
+  const st = newConn.value.source_type;
+  let cfg: Record<string, unknown>;
+  if (isFileSource.value) {
+    cfg = { path: newConn.value.path, user: newConn.value.user };
+  } else if (isS3Source.value) {
+    cfg = {
+      endpoint_url: newConn.value.endpoint_url,
+      bucket: newConn.value.bucket,
+      prefix: newConn.value.prefix,
+      access_key: newConn.value.access_key,
+      ...(newConn.value.local_root ? { local_root: newConn.value.local_root } : {}),
+    };
+  } else if (isRestSource.value) {
+    cfg = { url: newConn.value.url };
+  } else {
+    cfg = {
+      host: newConn.value.host,
+      port: Number(newConn.value.port),
+      user: newConn.value.user,
+      database: newConn.value.database,
+    };
+  }
   try {
     await api.createConnection(auth.activeProjectId, {
       name: newConn.value.name,
-      source_type: newConn.value.source_type,
+      source_type: st,
       config: cfg,
       secret: newConn.value.secret || undefined,
       description: newConn.value.description,
@@ -98,6 +141,38 @@ async function handleProfile(assetName: string) {
   }
 }
 
+async function handleRotateSecret() {
+  if (!rotatingConn.value) return;
+  errorMsg.value = "";
+  notice.value = "";
+  try {
+    const res = await api.rotateConnectionSecret(
+      auth.activeProjectId,
+      rotatingConn.value.id,
+      rotateForm.value.new_secret,
+      rotateForm.value.reason
+    );
+    notice.value = res.message;
+    rotatingConn.value = null;
+    rotateForm.value.new_secret = "";
+    await loadData();
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.detail : String(err);
+  }
+}
+
+async function handleDeleteConnection(cid: number) {
+  errorMsg.value = "";
+  notice.value = "";
+  try {
+    await api.deleteConnection(auth.activeProjectId, cid);
+    notice.value = `已删除数据源连接 #${cid}`;
+    await loadData();
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.detail : String(err);
+  }
+}
+
 onMounted(loadData);
 watch(() => auth.activeProjectId, loadData);
 </script>
@@ -106,7 +181,7 @@ watch(() => auth.activeProjectId, loadData);
   <div class="stack">
     <div>
       <h2 style="margin: 0">数据源与资产管理页</h2>
-      <div class="muted">异构数据源安全接入、只读元数据探查、L1–L4 敏感分级识别与采样零明文脱敏预览</div>
+      <div class="muted">全类型异构数据源安全接入、只读元数据探查、L1–L4 敏感分级识别、凭据轮转与采样零明文脱敏预览</div>
     </div>
 
     <div v-if="notice" class="alert alert-ok">{{ notice }}</div>
@@ -126,18 +201,51 @@ watch(() => auth.activeProjectId, loadData);
             <div>
               <label class="muted">数据源类型</label>
               <select v-model="newConn.source_type" class="select">
-                <option value="mysql">MySQL</option>
-                <option value="doris">Apache Doris</option>
-                <option value="postgresql">PostgreSQL</option>
-                <option value="sqlite">SQLite</option>
-                <option value="csv">CSV File</option>
+                <optgroup label="关系与分析型数据库">
+                  <option value="mysql">MySQL</option>
+                  <option value="doris">Apache Doris</option>
+                  <option value="postgresql">PostgreSQL</option>
+                  <option value="clickhouse">ClickHouse (HTTP)</option>
+                  <option value="oracle">Oracle</option>
+                  <option value="sqlite">SQLite</option>
+                </optgroup>
+                <optgroup label="文件、对象存储与 API">
+                  <option value="csv">CSV File</option>
+                  <option value="excel">Excel (.xlsx)</option>
+                  <option value="json">JSON File</option>
+                  <option value="parquet">Parquet File</option>
+                  <option value="s3">S3 / MinIO</option>
+                  <option value="rest_api">REST API</option>
+                </optgroup>
               </select>
             </div>
           </div>
 
-          <div v-if="newConn.source_type === 'csv' || newConn.source_type === 'sqlite'">
-            <label class="muted">文件路径</label>
+          <div v-if="isFileSource">
+            <label class="muted">文件路径（相对项目根目录或绝对路径）</label>
             <input v-model="newConn.path" class="input" />
+          </div>
+          <div v-else-if="isS3Source" class="grid grid-2">
+            <div>
+              <label class="muted">Endpoint URL</label>
+              <input v-model="newConn.endpoint_url" class="input" placeholder="http://127.0.0.1:9000" />
+            </div>
+            <div>
+              <label class="muted">Bucket</label>
+              <input v-model="newConn.bucket" class="input" placeholder="etl-raw" />
+            </div>
+            <div>
+              <label class="muted">Prefix (可选)</label>
+              <input v-model="newConn.prefix" class="input" />
+            </div>
+            <div>
+              <label class="muted">Access Key / 本地映射目录 local_root (可选)</label>
+              <input v-model="newConn.local_root" class="input" placeholder="本地测试可填样本目录" />
+            </div>
+          </div>
+          <div v-else-if="isRestSource">
+            <label class="muted">REST API Endpoint URL</label>
+            <input v-model="newConn.url" class="input" placeholder="https://api.example.com/v1/orders" />
           </div>
           <div v-else class="grid grid-2">
             <div>
@@ -149,7 +257,7 @@ watch(() => auth.activeProjectId, loadData);
               <input v-model="newConn.port" type="number" class="input" />
             </div>
             <div>
-              <label class="muted">Database</label>
+              <label class="muted">Database / Service Name</label>
               <input v-model="newConn.database" class="input" />
             </div>
             <div>
@@ -179,7 +287,7 @@ watch(() => auth.activeProjectId, loadData);
               <tr v-for="c in connections" :key="c.id">
                 <td>
                   <strong>{{ c.name }}</strong>
-                  <div class="muted">{{ c.config.host || c.config.path || "" }}</div>
+                  <div class="muted">{{ c.config.host || c.config.path || c.config.endpoint_url || c.config.url || "" }}</div>
                 </td>
                 <td><span class="badge badge-info">{{ c.source_type }}</span></td>
                 <td>
@@ -191,11 +299,25 @@ watch(() => auth.activeProjectId, loadData);
                   <div class="row">
                     <button class="btn btn-sm" @click="handleTest(c.id)">测连通</button>
                     <button class="btn btn-sm btn-primary" @click="handleListAssets(c.id)">拉取资产</button>
+                    <button class="btn btn-sm" @click="rotatingConn = c">轮转凭据</button>
+                    <button class="btn btn-sm btn-danger" @click="handleDeleteConnection(c.id)">删除</button>
                   </div>
                 </td>
               </tr>
             </tbody>
           </table>
+        </div>
+
+        <div v-if="rotatingConn" class="alert alert-warn" style="margin-top: 12px">
+          <strong>操作员凭据轮转：{{ rotatingConn.name }} (仅 Operator 可执行并写入账本)</strong>
+          <div class="grid grid-2" style="margin-top: 8px">
+            <input v-model="rotateForm.new_secret" type="password" class="input" placeholder="输入新密码或 Token" />
+            <input v-model="rotateForm.reason" class="input" placeholder="轮转原因" />
+          </div>
+          <div class="row" style="margin-top: 8px">
+            <button class="btn btn-sm btn-primary" @click="handleRotateSecret">确认轮转并签发账本存证</button>
+            <button class="btn btn-sm" @click="rotatingConn = null">取消</button>
+          </div>
         </div>
 
         <div v-if="selectedConnAssets.length" style="margin-top: 14px">

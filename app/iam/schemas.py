@@ -52,6 +52,18 @@ class DemoUserOut(BaseModel):
     role_summary: str
 
 
+class UserBriefOut(BaseModel):
+    """可分配项目成员的脱敏用户简表。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    email: str
+    display_name: str
+    is_active: bool
+
+
 class ProjectCreate(BaseModel):
     """创建项目请求。"""
 

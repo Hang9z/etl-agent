@@ -71,3 +71,19 @@ class ProfileOut(BaseModel):
     approx_row_count: int
     masked_samples: list[dict[str, Any]]
     profiled_at: datetime
+
+
+class SecretRotateRequest(BaseModel):
+    """操作员凭据轮转请求（服务端立即加密更新 secret_ref 并签名记账）。"""
+
+    new_secret: str = Field(min_length=1, max_length=2048)
+    reason: str = Field(default="操作员定期轮转数据源凭据", max_length=512)
+
+
+class SecretRotateOut(BaseModel):
+    """凭据轮转结果响应（零明文）。"""
+
+    connection_id: int
+    rotated: bool
+    ledger_seq_no: int
+    message: str

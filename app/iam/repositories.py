@@ -88,6 +88,21 @@ class IAMRepository:
         await self._session.flush()
         return member
 
+    async def delete_member(
+        self, project_id: int, member_id: int
+    ) -> ProjectMember | None:
+        member = await self._session.scalar(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.id == member_id,
+            )
+        )
+        if member is None:
+            return None
+        await self._session.delete(member)
+        await self._session.flush()
+        return member
+
     async def list_project_members(
         self, project_id: int
     ) -> list[tuple[ProjectMember, User]]:

@@ -17,6 +17,7 @@ from app.iam.schemas import (
     MemberOut,
     ProjectCreate,
     ProjectOut,
+    UserBriefOut,
     UserOut,
     UserRoleBinding,
 )
@@ -90,6 +91,10 @@ class IAMService:
                 )
             )
         return result
+
+    async def list_assignable_users(self) -> list[UserBriefOut]:
+        users = await self._repo.list_users()
+        return [UserBriefOut.model_validate(u) for u in users if u.is_active]
 
     async def list_projects(self, user_id: int) -> list[ProjectOut]:
         projects = await self._repo.list_user_projects(user_id)
@@ -180,3 +185,12 @@ class IAMService:
             created_at=member.created_at,
             separation_notice=notice,
         )
+
+    async def remove_member(self, project_id: int, member_id: int) -> None:
+        project = await self._repo.get_project_by_id(project_id)
+        if project is None:
+            raise NotFoundError(detail=f"项目不存在: {project_id}")
+        deleted = await self._repo.delete_member(project_id, member_id)
+        if deleted is None:
+            raise NotFoundError(detail=f"项目成员绑定不存在: {member_id}")
+        await self._session.commit()

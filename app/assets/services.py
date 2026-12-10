@@ -14,8 +14,13 @@ from app.assets.schemas import (
     ConnectionTestOut,
     ProfileOut,
     ProfileRequest,
+    SecretRotateOut,
+    SecretRotateRequest,
 )
+from app.harness.ledger import EvidenceLedgerService
 from app.iam.errors import ConflictError, NotFoundError
+from app.iam.models import User
+from app.shared.security.auth import Ed25519KeyPair
 from app.shared.security.secrets import SecretProvider
 
 _SENSITIVE_CONFIG_KEYS = {"password", "passwd", "secret", "token", "api_key"}
@@ -167,3 +172,42 @@ class AssetsService:
         if profile is None:
             raise NotFoundError(detail=f"元数据探查档案不存在: {profile_id}")
         return _to_profile_out(profile)
+
+    async def rotate_secret(
+        self,
+        project_id: int,
+        connection_id: int,
+        payload: SecretRotateRequest,
+        *,
+        actor: User,
+        ed25519: Ed25519KeyPair,
+    ) -> SecretRotateOut:
+        conn = await self._repo.get_connection(project_id, connection_id)
+        if conn is None:
+            raise NotFoundError(detail=f"数据源连接不存在: {connection_id}")
+
+        ref_hint = f"projects/{project_id}/connections/{conn.name}"
+        conn.secret_ref = await self._secrets.encrypt_or_store(
+            ref_hint, payload.new_secret
+        )
+        ledger = EvidenceLedgerService(self._session, ed25519)
+        entry = await ledger.append(
+            project_id=project_id,
+            event_type="SECRET_ROTATED",
+            actor_id=actor.id,
+            actor_username=actor.username,
+            resource_type="data_connection",
+            resource_id=str(conn.id),
+            payload_json={
+                "connection_name": conn.name,
+                "source_type": conn.source_type,
+                "reason": payload.reason,
+            },
+        )
+        await self._session.commit()
+        return SecretRotateOut(
+            connection_id=conn.id,
+            rotated=True,
+            ledger_seq_no=entry.seq_no,
+            message=f"连接 {conn.name} 凭据已安全轮转并签名存证 (Ledger #{entry.seq_no})",
+        )

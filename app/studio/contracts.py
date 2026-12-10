@@ -1,6 +1,7 @@
 """Pipeline Studio 核心契约模型（EtlPlan、质量契约、监督契约、门禁报告与字段 Diff）。"""
 
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -160,3 +161,18 @@ class ClarificationQuestion(BaseModel):
     options: list[str] = Field(default_factory=list)
     required: bool = True
     default_value: str | None = None
+
+
+class DryRunReport(BaseModel):
+    """LangGraph 门禁通过后的内存脱敏样本试运行报告（零外部副作用）。"""
+
+    executed: bool = True
+    sample_rows_checked: int = 0
+    valid_rows: int = 0
+    rejected_rows: int = 0
+    reject_ratio: float = 0.0
+    error_code_counts: dict[str, int] = Field(default_factory=dict)
+    preview_rows: list[dict[str, Any]] = Field(default_factory=list)
+    sample_rejected: list[dict[str, Any]] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    summary: str = ""

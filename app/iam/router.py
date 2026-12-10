@@ -14,6 +14,7 @@ from app.iam.schemas import (
     MemberOut,
     ProjectCreate,
     ProjectOut,
+    UserBriefOut,
     UserOut,
 )
 from app.iam.services import IAMService
@@ -46,6 +47,15 @@ async def list_demo_users(
 ) -> list[DemoUserOut]:
     """列出系统预置演示账号，便于前端控制台切换角色体验。"""
     return await service.list_demo_users()
+
+
+@auth_router.get("/users", response_model=list[UserBriefOut])
+async def list_users(
+    _user: CurrentUserDep,
+    service: Annotated[IAMService, Depends(get_iam_service)],
+) -> list[UserBriefOut]:
+    """列出可分配至项目的活跃用户列表（不含凭据哈希）。"""
+    return await service.list_assignable_users()
 
 
 @projects_router.get("", response_model=list[ProjectOut])
@@ -104,3 +114,20 @@ async def assign_member(
 ) -> MemberOut:
     """为项目成员分配职责角色。"""
     return await service.assign_member(project_id, payload)
+
+
+@projects_router.delete(
+    "/{project_id}/members/{member_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def remove_member(
+    project_id: int,
+    member_id: int,
+    _user: Annotated[
+        User,
+        Depends(require_project_roles(RoleType.MAKER, RoleType.OPERATOR)),
+    ],
+    service: Annotated[IAMService, Depends(get_iam_service)],
+) -> None:
+    """移除项目成员职责角色绑定。"""
+    await service.remove_member(project_id, member_id)

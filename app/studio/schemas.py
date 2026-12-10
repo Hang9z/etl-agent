@@ -79,6 +79,7 @@ class DesignSessionOut(BaseModel):
     current_plan: dict[str, Any] | None = None
     current_hocon: str | None = None
     gate_report: GateReport | None = None
+    dry_run_report: dict[str, Any] | None = None
     field_diff: list[FieldDiffItem] = Field(default_factory=list)
     repair_history: list[dict[str, Any]] = Field(default_factory=list)
     messages: list[DesignMessageOut] = Field(default_factory=list)

@@ -270,13 +270,18 @@ class SeaTunnelHoconCompiler:
         # 2. source block
         lines.append("source {")
         query_sql = _build_transform_sql(plan)
-        if src_type == SourceType.CSV:
+        if src_type in (
+            SourceType.CSV,
+            SourceType.JSON,
+            SourceType.EXCEL,
+            SourceType.PARQUET,
+        ):
             file_path = str(src_cfg.get("path") or "samples/orders_users_sample.csv")
             lines.extend(
                 [
                     "  LocalFile {",
                     f"    path = {_hocon_quote(file_path)}",
-                    '    file_format_type = "csv"',
+                    f"    file_format_type = {_hocon_quote(src_type.value)}",
                     '    result_table_name = "src_dataset"',
                     "  }",
                 ]

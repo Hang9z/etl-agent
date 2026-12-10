@@ -26,6 +26,52 @@ export interface UserRoleBinding {
   role: string;
 }
 
+export interface UserBrief {
+  id: number;
+  username: string;
+  email: string;
+  display_name: string;
+  is_active: boolean;
+}
+
+export interface ProjectMember {
+  id: number;
+  project_id: number;
+  user_id: number;
+  username: string;
+  display_name: string;
+  role: string;
+  created_at: string;
+  separation_notice?: string | null;
+}
+
+export interface DryRunReport {
+  executed: boolean;
+  sample_rows_checked: number;
+  valid_rows: number;
+  rejected_rows: number;
+  reject_ratio: number;
+  error_code_counts: Record<string, number>;
+  preview_rows: Array<Record<string, unknown>>;
+  sample_rejected: Array<Record<string, unknown>>;
+  warnings: string[];
+  summary: string;
+}
+
+export interface OutboxEventItem {
+  id: number;
+  project_id: number;
+  aggregate_type: string;
+  aggregate_id: number;
+  event_type: string;
+  payload_json: Record<string, unknown>;
+  status: string;
+  retry_count: number;
+  last_error: string | null;
+  created_at: string;
+  dispatched_at: string | null;
+}
+
 export interface UserInfo {
   id: number;
   username: string;
@@ -102,6 +148,7 @@ export interface DesignSession {
       message: string;
     }>;
   } | null;
+  dry_run_report?: DryRunReport | null;
   field_diff: Array<{
     source_table: string;
     source_column: string;
@@ -284,7 +331,23 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   me: () => request<UserInfo>("/api/v1/auth/me"),
+  listUsers: () => request<UserBrief[]>("/api/v1/auth/users"),
   listProjects: () => request<ProjectItem[]>("/api/v1/projects"),
+  createProject: (payload: { code: string; name: string; description: string; environment: string }) =>
+    request<ProjectItem>("/api/v1/projects", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listMembers: (pid: number) => request<ProjectMember[]>(`/api/v1/projects/${pid}/members`),
+  assignMember: (pid: number, user_id: number, role: string) =>
+    request<ProjectMember>(`/api/v1/projects/${pid}/members`, {
+      method: "POST",
+      body: JSON.stringify({ user_id, role }),
+    }),
+  removeMember: (pid: number, memberId: number) =>
+    request<void>(`/api/v1/projects/${pid}/members/${memberId}`, {
+      method: "DELETE",
+    }),
 
   listConnections: (pid: number) => request<DataConnection[]>(`/api/v1/projects/${pid}/connections`),
   createConnection: (pid: number, payload: Record<string, unknown>) =>
@@ -292,6 +355,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  deleteConnection: (pid: number, cid: number) =>
+    request<void>(`/api/v1/projects/${pid}/connections/${cid}`, {
+      method: "DELETE",
+    }),
+  rotateConnectionSecret: (pid: number, cid: number, new_secret: string, reason: string) =>
+    request<{ connection_id: number; rotated: boolean; ledger_seq_no: number; message: string }>(
+      `/api/v1/projects/${pid}/connections/${cid}/rotate-secret`,
+      {
+        method: "POST",
+        body: JSON.stringify({ new_secret, reason }),
+      }
+    ),
   testConnection: (pid: number, cid: number) =>
     request<{ ok: boolean; message: string }>(`/api/v1/projects/${pid}/connections/${cid}/test`, {
       method: "POST",
@@ -321,10 +396,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  freezeSession: (pid: number, sid: number) =>
+  freezeSession: (pid: number, sid: number, payload: Record<string, unknown> = {}) =>
     request<PipelineVersion>(`/api/v1/projects/${pid}/studio/sessions/${sid}/freeze`, {
       method: "POST",
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload),
     }),
   listPipelines: (pid: number) => request<PipelineItem[]>(`/api/v1/projects/${pid}/pipelines`),
   listVersions: (pid: number, pipeId: number) =>
@@ -351,6 +426,7 @@ export const api = {
       body: JSON.stringify({ note }),
     }),
   listRuns: (pid: number) => request<ExecutionRun[]>(`/api/v1/projects/${pid}/harness/runs`),
+  listOutbox: (pid: number) => request<OutboxEventItem[]>(`/api/v1/projects/${pid}/harness/outbox`),
   verifyLedger: (pid: number) =>
     request<{ valid: boolean; total_entries: number; head_hash: string; broken_at_seq: number | null; detail: string }>(
       `/api/v1/projects/${pid}/harness/ledger/verify`
@@ -364,10 +440,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ mode }),
     }),
-  executeRun: (pid: number, runId: number) =>
+  executeRun: (pid: number, runId: number, mode = "inline") =>
     request<ExecutionRun>(`/api/v1/projects/${pid}/execution/runs/${runId}/execute`, {
       method: "POST",
-      body: JSON.stringify({ mode: "inline" }),
+      body: JSON.stringify({ mode }),
     }),
   rollbackRun: (pid: number, runId: number, reason: string) =>
     request<Record<string, any>>(`/api/v1/projects/${pid}/execution/runs/${runId}/rollback`, {
