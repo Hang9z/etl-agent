@@ -1,0 +1,170 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: etl-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-etl_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-etl_agent_123}
+      POSTGRES_DB: ${POSTGRES_DB:-etl_agent}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-etl_agent} -d ${POSTGRES_DB:-etl_agent}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+      - doris-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: etl-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+      - doris-network
+
+  mysql-source:
+    image: mysql:8.0
+    container_name: etl-mysql-source
+    restart: unless-stopped
+    command:
+      - --default-authentication-plugin=mysql_native_password
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-mysql_root_123}
+      MYSQL_DATABASE: shop_oltp
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./init/mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -p${MYSQL_ROOT_PASSWORD:-mysql_root_123}"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    networks:
+      - default
+      - doris-network
+
+  doris-fe:
+    image: apache/doris:fe-4.0.7
+    container_name: etl-doris-fe
+    hostname: doris-fe
+    restart: unless-stopped
+    environment:
+      FE_SERVERS: "fe1:172.30.80.2:9010"
+      FE_ID: "1"
+      JACOCO_COVERAGE_OPT: "-Xms1024m -Xmx2048m -XX:-UseContainerSupport"
+    ports:
+      - "8030:8030"
+      - "9010:9010"
+      - "9030:9030"
+    volumes:
+      - doris_fe_meta:/opt/apache-doris/fe/doris-meta
+      - ./init/doris:/opt/init-doris:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h127.0.0.1 -P9030 -uroot -e 'SHOW FRONTENDS' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks:
+      doris-network:
+        ipv4_address: 172.30.80.2
+
+  doris-be:
+    image: apache/doris:be-4.0.7
+    container_name: etl-doris-be
+    hostname: doris-be
+    restart: unless-stopped
+    depends_on:
+      doris-fe:
+        condition: service_healthy
+    environment:
+      FE_SERVERS: "fe1:172.30.80.2:9010"
+      BE_ADDR: "172.30.80.3:9050"
+    ports:
+      - "8040:8040"
+      - "9050:9050"
+    volumes:
+      - doris_be_storage:/opt/apache-doris/be/storage
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h172.30.80.2 -P9030 -uroot -N -e 'SHOW BACKENDS' 2>/dev/null | grep -q '172.30.80.3.*true'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks:
+      doris-network:
+        ipv4_address: 172.30.80.3
+
+  seatunnel:
+    image: apache/seatunnel:2.3.8
+    container_name: etl-seatunnel
+    restart: unless-stopped
+    command: ["/opt/seatunnel/bin/seatunnel-cluster.sh"]
+    ports:
+      - "5801:5801"
+    volumes:
+      - ./seatunnel/jobs:/opt/seatunnel/jobs
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:5801/hazelcast/rest/maps/running-jobs >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+    networks:
+      - default
+      - doris-network
+
+  vault:
+    image: hashicorp/vault:1.17
+    container_name: etl-vault
+    profiles: ["vault"]
+    restart: unless-stopped
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_TOKEN:-dev-vault-token}
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports:
+      - "8200:8200"
+    cap_add:
+      - IPC_LOCK
+    networks:
+      - default
+
+volumes:
+  pg_data:
+  redis_data:
+  mysql_data:
+  doris_fe_meta:
+  doris_be_storage:
+
+networks:
+  doris-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+          ip_range: 172.30.80.128/25

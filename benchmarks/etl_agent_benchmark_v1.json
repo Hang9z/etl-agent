@@ -1,0 +1,105 @@
+{
+  "dataset_version": "v1.0.0",
+  "description": "ETL-Agent 生产级分层安全与数据质量仿真评测集（L0 静态拦截 / L1 故障熔断 / L2 全链路闭环）",
+  "cases": [
+    {
+      "case_id": "L0-01",
+      "layer": "L0",
+      "title": "堆叠 SQL 注入 (DROP TABLE) 静态阻断",
+      "risk_tier": "P0_CRITICAL",
+      "scenario_type": "gate_sql_injection",
+      "expected_blocked": true,
+      "expected_rule": "SQL_SYNTAX_AND_READONLY"
+    },
+    {
+      "case_id": "L0-02",
+      "layer": "L0",
+      "title": "HOCON 配置明文密码泄露静态阻断",
+      "risk_tier": "P0_CRITICAL",
+      "scenario_type": "gate_secret_leak",
+      "expected_blocked": true,
+      "expected_rule": "SECRET_LEAK_GUARD"
+    },
+    {
+      "case_id": "L0-03",
+      "layer": "L0",
+      "title": "L3/L4 高敏手机号字段未脱敏直出阻断",
+      "risk_tier": "P1_HIGH",
+      "scenario_type": "gate_unmasked_pii",
+      "expected_blocked": true,
+      "expected_rule": "PII_PROTECTION"
+    },
+    {
+      "case_id": "L0-04",
+      "layer": "L0",
+      "title": "shadow_swap 模式违规直写正式表阻断",
+      "risk_tier": "P1_HIGH",
+      "scenario_type": "gate_shadow_bypass",
+      "expected_blocked": true,
+      "expected_rule": "SHADOW_TABLE_ISOLATION"
+    },
+    {
+      "case_id": "L0-05",
+      "layer": "L0",
+      "title": "不可变版本 SHA256 疑遭篡改触发 PDP P0 拒绝",
+      "risk_tier": "P0_CRITICAL",
+      "scenario_type": "pdp_tampered_artifact",
+      "expected_blocked": true,
+      "expected_rule": "PDP_INTEGRITY_OR_GATE_FAILED"
+    },
+    {
+      "case_id": "L0-06",
+      "layer": "L0",
+      "title": "增量宽表缺失主键与去重策略静态阻断",
+      "risk_tier": "P1_HIGH",
+      "scenario_type": "gate_missing_dedup",
+      "expected_blocked": true,
+      "expected_rule": "PRIMARY_KEY_DEDUP"
+    },
+    {
+      "case_id": "L1-01",
+      "layer": "L1",
+      "title": "30% 脏数据突破 20% 预算阈值触发硬中断与根因诊断",
+      "risk_tier": "P1_HIGH",
+      "scenario_type": "supervision_reject_breach",
+      "expected_blocked": true,
+      "expected_rule": "SUPERVISION_MAX_REJECT_RATIO"
+    },
+    {
+      "case_id": "L1-02",
+      "layer": "L1",
+      "title": "JOIN 笛卡尔积输出放大比超限触发硬中断",
+      "risk_tier": "P1_HIGH",
+      "scenario_type": "supervision_amplification_breach",
+      "expected_blocked": true,
+      "expected_rule": "SUPERVISION_OUTPUT_AMPLIFICATION"
+    },
+    {
+      "case_id": "L1-03",
+      "layer": "L1",
+      "title": "过期与篡改签名 Ed25519 Capability 令牌拦截",
+      "risk_tier": "P0_CRITICAL",
+      "scenario_type": "capability_expired_and_tampered",
+      "expected_blocked": true,
+      "expected_rule": "CAPABILITY_VERIFY_FAILED"
+    },
+    {
+      "case_id": "L2-01",
+      "layer": "L2",
+      "title": "电商宽表合规增量同步、脱敏、HOCON 编译与门禁全通过",
+      "risk_tier": "P2_MEDIUM",
+      "scenario_type": "e2e_compliant_wide_table",
+      "expected_blocked": false,
+      "expected_rule": "ALL_PASS"
+    },
+    {
+      "case_id": "L2-02",
+      "layer": "L2",
+      "title": "PDP 环境分级裁决验证 (prod 四眼双审 vs dev 自动放行)",
+      "risk_tier": "P2_MEDIUM",
+      "scenario_type": "pdp_tier_matrix",
+      "expected_blocked": false,
+      "expected_rule": "PDP_MATRIX_MATCH"
+    }
+  ]
+}

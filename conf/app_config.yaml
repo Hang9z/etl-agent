@@ -1,0 +1,37 @@
+port: 8000
+cors_origins:
+  - "http://localhost:5173"
+  - "http://127.0.0.1:5173"
+  - "http://localhost:7001"
+
+log:
+  level: INFO
+  rotation: "50 MB"
+
+database_url: "${oc.env:ETL_DATABASE_URL,postgresql+psycopg://etl_agent:etl_agent_123@127.0.0.1:5432/etl_agent}"
+langgraph_database_url: "${oc.env:ETL_LANGGRAPH_DATABASE_URL,''}"
+redis_url: "${oc.env:ETL_REDIS_URL,redis://127.0.0.1:6379/0}"
+
+security:
+  jwt_secret: "${oc.env:ETL_JWT_SECRET,dev-jwt-secret-change-in-production-32bytes}"
+  jwt_expire_minutes: 720
+  fernet_key: "${oc.env:ETL_FERNET_KEY}"
+  ed25519_private_key_pem: "${oc.env:ETL_ED25519_PRIVATE_KEY_PEM,''}"
+  secret_provider: "${oc.env:ETL_SECRET_PROVIDER,fernet_db}"
+  vault_addr: "${oc.env:ETL_VAULT_ADDR,http://127.0.0.1:8200}"
+  vault_token: "${oc.env:ETL_VAULT_TOKEN,''}"
+
+seatunnel:
+  rest_url: "${oc.env:SEATUNNEL_REST_URL,http://127.0.0.1:5801}"
+  mode: "${oc.env:SEATUNNEL_MODE,rest}"
+
+lm_config:
+  use: "deepseek-chat"
+  models:
+    deepseek-chat:
+      model_provider: "deepseek"
+      model: "deepseek-chat"
+      base_url: "https://api.deepseek.com"
+      api_key: "${oc.env:DEEPSEEK_API_KEY,''}"
+      params:
+        temperature: 0.1
