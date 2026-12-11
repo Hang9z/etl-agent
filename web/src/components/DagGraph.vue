@@ -21,21 +21,26 @@ const props = defineProps<{
 
 const positionedNodes = computed(() => {
   const columns: Record<string, number> = {
-    source: 60,
-    transform: 290,
-    quality_gate: 520,
-    sink: 770,
-    error_sink: 770,
+    source: 44,
+    transform: 280,
+    quality_gate: 516,
+    sink: 752,
+    error_sink: 752,
   };
   const counters: Record<string, number> = {};
   return props.nodes.map((node) => {
     const colKey = node.node_type === "error_sink" ? "sink_col" : node.node_type;
     const idx = counters[colKey] || 0;
     counters[colKey] = idx + 1;
-    const x = columns[node.node_type] ?? 290;
-    const y = node.node_type === "error_sink" ? 190 : 40 + idx * 95;
-    return { ...node, x, y, w: 175, h: 58 };
+    const x = columns[node.node_type] ?? 280;
+    const y = node.node_type === "error_sink" ? 185 : 36 + idx * 88;
+    return { ...node, x, y, w: 186, h: 58 };
   });
+});
+
+const svgHeight = computed(() => {
+  const maxY = Math.max(260, ...positionedNodes.value.map((n) => n.y + n.h + 36));
+  return maxY;
 });
 
 const nodeMap = computed(() => {
@@ -44,21 +49,30 @@ const nodeMap = computed(() => {
   return map;
 });
 
-function colorFor(type: string): string {
-  if (type === "source") return "#0284c7";
-  if (type === "transform") return "#7c3aed";
-  if (type === "quality_gate") return "#d97706";
-  if (type === "sink") return "#059669";
-  return "#dc2626";
+function accentVarFor(type: string): string {
+  if (type === "source") return "var(--info)";
+  if (type === "transform") return "var(--accent)";
+  if (type === "quality_gate") return "var(--warning)";
+  if (type === "sink") return "var(--success)";
+  return "var(--danger)";
+}
+
+function typeLabelFor(type: string): string {
+  if (type === "source") return "SOURCE";
+  if (type === "transform") return "TRANSFORM";
+  if (type === "quality_gate") return "QUALITY GATE";
+  if (type === "sink") return "SINK";
+  if (type === "error_sink") return "ERROR SINK";
+  return type.toUpperCase();
 }
 </script>
 
 <template>
-  <div style="overflow-x: auto; background: #070c18; border: 1px solid var(--border); border-radius: 10px; padding: 12px">
-    <svg width="980" height="290" viewBox="0 0 980 290">
+  <div class="dag-canvas">
+    <svg class="dag-svg" :viewBox="`0 0 980 ${svgHeight}`">
       <defs>
-        <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
-          <path d="M0,0 L0,6 L9,3 z" fill="#64748b" />
+        <marker id="dag-arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+          <path d="M0,0 L0,6 L7,3 z" class="arrow-head" />
         </marker>
       </defs>
 
@@ -67,17 +81,15 @@ function colorFor(type: string): string {
           <line
             :x1="nodeMap.get(e.source)!.x + nodeMap.get(e.source)!.w"
             :y1="nodeMap.get(e.source)!.y + 29"
-            :x2="nodeMap.get(e.target)!.x"
+            :x2="nodeMap.get(e.target)!.x - 2"
             :y2="nodeMap.get(e.target)!.y + 29"
-            stroke="#64748b"
-            stroke-width="2"
-            marker-end="url(#arrow)"
+            class="dag-edge"
+            marker-end="url(#dag-arrow)"
           />
           <text
             :x="(nodeMap.get(e.source)!.x + nodeMap.get(e.source)!.w + nodeMap.get(e.target)!.x) / 2"
-            :y="(nodeMap.get(e.source)!.y + nodeMap.get(e.target)!.y) / 2 + 22"
-            fill="#94a3b8"
-            font-size="11"
+            :y="(nodeMap.get(e.source)!.y + nodeMap.get(e.target)!.y) / 2 + 21"
+            class="edge-label"
             text-anchor="middle"
           >
             {{ e.label }}
@@ -86,21 +98,100 @@ function colorFor(type: string): string {
       </g>
 
       <g v-for="n in positionedNodes" :key="n.id" :transform="`translate(${n.x}, ${n.y})`">
-        <rect
-          :width="n.w"
-          :height="n.h"
-          rx="9"
-          fill="#111a2e"
-          :stroke="colorFor(n.node_type)"
-          stroke-width="2"
-        />
-        <text x="12" y="23" :fill="colorFor(n.node_type)" font-size="11" font-weight="700">
-          {{ n.node_type.toUpperCase() }}
+        <rect :width="n.w" :height="n.h" rx="8" class="node-box" />
+        <rect x="0" y="6" width="3" :height="n.h - 12" rx="1.5" :fill="accentVarFor(n.node_type)" />
+        <text x="12" y="21" class="node-type" :fill="accentVarFor(n.node_type)">
+          {{ typeLabelFor(n.node_type) }}
         </text>
-        <text x="12" y="43" fill="#e2e8f0" font-size="12">
-          {{ n.label.length > 21 ? n.label.slice(0, 20) + "…" : n.label }}
+        <text x="12" y="41" class="node-title">
+          {{ n.label.length > 22 ? n.label.slice(0, 21) + "…" : n.label }}
         </text>
       </g>
     </svg>
+
+    <div class="dag-legend">
+      <span class="legend-item"><i style="background: var(--info)" />源端 Source</span>
+      <span class="legend-item"><i style="background: var(--accent)" />转换 Transform</span>
+      <span class="legend-item"><i style="background: var(--warning)" />质量门 Quality</span>
+      <span class="legend-item"><i style="background: var(--success)" />目标 Sink</span>
+      <span class="legend-item"><i style="background: var(--danger)" />异常分流 Error</span>
+    </div>
   </div>
 </template>
+
+<style scoped>
+.dag-canvas {
+  overflow-x: auto;
+  background-color: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 12px;
+}
+
+.dag-svg {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  display: block;
+}
+
+.arrow-head {
+  fill: var(--text-tertiary);
+}
+
+.dag-edge {
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+}
+
+.edge-label {
+  fill: var(--text-secondary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+}
+
+.node-box {
+  fill: var(--bg-surface);
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.node-type {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  font-family: var(--font-mono);
+}
+
+.node-title {
+  fill: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--font-sans);
+}
+
+.dag-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.legend-item i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+}
+</style>
